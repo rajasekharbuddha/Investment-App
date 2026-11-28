@@ -15,9 +15,9 @@ Key fixes vs prior version:
   - Dynamic universe: tickers with < 50 bars on that day are excluded
   - No duplicate entries on same ticker
   - Position value cap enforced via _size() (max_position_size in config)
-  - Multi-currency note: returns are computed in raw price units; run
-    single-market backtests for currency-pure results (US/EUR/INR mixed
-    together will produce figures in units of the dominant market)
+  - Multi-currency: when the universe mixes quote currencies (US+EU, or
+    EU's GBp/CHF/DKK listings) prices are converted to EUR with daily FX
+    (src/fx.py) before indicators; single-currency runs are untouched
 """
 
 from __future__ import annotations
@@ -72,8 +72,11 @@ def run_backtest(
     param_overrides: Optional[Dict[str, Any]] = None,
     quality_scores: Optional[Dict[str, float]] = None,
     debug: bool = False,
+    base_currency_override: Optional[str] = None,
 ) -> Dict[str, Any]:
     from data import fetch_all
+    from fx import base_currency_for, convert_data_map, ticker_currency
+    base_ccy: Optional[str] = None
 
     initial_equity = initial_equity or ACCOUNT["equity"]
     slippage       = slippage   if slippage   is not None else ACCOUNT.get("slippage",   0.001)
@@ -99,14 +102,22 @@ def run_backtest(
     else:
         print(f"Fetching {len(all_tickers)} tickers ({years_needed} yrs of history)...")
         data_map_raw = fetch_all(watchlist, years=years_needed)
+        # Multi-currency universes (US+EU, or EU's GBp/CHF/DKK listings) are
+        # converted to one account currency so cash/sizing/P&L are coherent.
+        base_ccy = base_currency_for(data_map_raw)
+        if base_ccy:
+            print(f"Converting prices to {base_ccy} (daily FX)...")
+            data_map_raw = convert_data_map(data_map_raw, base_ccy, years=years_needed)
         print("Computing indicators...")
         data_map = {t: calculate_all(df) for t, df in data_map_raw.items()}
 
-    if len(watchlist) > 1:
-        print(
-            "  NOTE: multi-market backtest mixes USD/EUR/INR — results are in "
-            "mixed units. For currency-pure analysis run single-market."
-        )
+    if data_map_override is None:
+        currency = base_ccy or (ticker_currency(next(iter(data_map))) if data_map else None)
+    else:
+        currency = base_currency_override
+        if base_currency_for(data_map) and not currency:
+            print("  NOTE: data_map_override mixes quote currencies and was not "
+                  "converted — results are in mixed units.")
 
     if param_overrides:
         _apply_param_overrides(param_overrides)
@@ -225,6 +236,7 @@ def run_backtest(
             shares = math.floor(target_value / (fill_px * (1 + commission)))
             if shares <= 0:
                 continue
+            target_cost = fill_px * shares * (1 + commission)
 
             comm_in = commission * fill_px * shares
             cost    = fill_px * shares + comm_in
@@ -239,6 +251,16 @@ def run_backtest(
                     continue
                 shares = max_sh
                 cost   = fill_px * shares * (1 + commission)
+                # Skip "crumb" fills: when slots x size > 100% of equity the
+                # last entries get whatever cash is left (often 1 share),
+                # which only adds commission drag and noise.
+                min_fill = RISK.get("MIN_FILL_PCT", {}).get(
+                    entry_info.get("market", "US"), 0.0)
+                if cost < min_fill * target_cost:
+                    if debug:
+                        print(f"  SKIP  {ticker:12s} -- fill {cost:.0f} below "
+                              f"{min_fill:.0%} of target {target_cost:.0f}")
+                    continue
 
             regime     = entry_info.get("regime", {})
             stop_mult  = regime.get("stop_mult", 2.0)  if isinstance(regime, dict) else 2.0
@@ -313,6 +335,7 @@ def run_backtest(
             "initial_equity":  equity_curve[0]["equity"],
             "slippage":        slippage,
             "commission":      commission,
+            "currency":        currency,
         },
     }
 

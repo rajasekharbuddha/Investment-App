@@ -187,7 +187,8 @@ def backtest_report(summary: Dict, market_label: str = "ALL") -> str:
     end_str   = cfg.get("end",   "")
     if cfg:
         out.append(f"  Period:  {start_str} to {end_str}")
-        out.append(f"  Capital: {cfg.get('initial_equity', 0):,.0f}  |  "
+        ccy = cfg.get("currency") or ""
+        out.append(f"  Capital: {cfg.get('initial_equity', 0):,.0f} {ccy}  |  "
                    f"Slippage: {cfg.get('slippage',0)*100:.2f}%  "
                    f"Commission: {cfg.get('commission',0)*100:.2f}%")
         out.append("")
@@ -250,7 +251,8 @@ def backtest_report(summary: Dict, market_label: str = "ALL") -> str:
 
         out.append("")
         out.append(f"  {C.Y}Alpha = Strategy CAGR minus Index CAGR (same period){C.X}")
-        out.append(f"  {C.Y}Note: multi-market result mixes USD/EUR/INR vs single-currency indices{C.X}")
+        out.append(f"  {C.Y}Note: strategy is in {cfg.get('currency') or 'local currency'}; "
+                   f"index benchmarks are in their own local currency{C.X}")
 
     out.append(f"\n{C.BOLD}{C.B}{'='*68}{C.X}")
     out.append(f"  {C.Y}{DISCLAIMER}{C.X}")

@@ -1481,6 +1481,7 @@ class App(tk.Tk):
                     watchlist_override = get_dynamic_watchlist(
                         active_markets, score_top_n,
                         max_age_days=DYNAMIC_UNIVERSE.get("MAX_AGE_DAYS", 7),
+                        as_of=start,
                     )
                 else:
                     watchlist_override = {m: WATCHLIST[m]

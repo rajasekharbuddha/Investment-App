@@ -61,6 +61,7 @@ def main() -> None:
         watchlist_override = get_dynamic_watchlist(
             active_markets, score_top_n,
             max_age_days=DYNAMIC_UNIVERSE.get("MAX_AGE_DAYS", 7),
+            as_of=args.start,
         )
     else:
         watchlist_override = {m: WATCHLIST[m] for m in active_markets if m in WATCHLIST}
