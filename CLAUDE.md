@@ -32,6 +32,7 @@ mypy app.py src/*.py
 # CLI tools (all live in src/, all support --help)
 python src/run_daily.py --markets US,EU,IN --dynamic
 python src/run_backtest.py --market IN --start 2016-01-01
+python src/run_backtest.py --market US,EU --start 2026-01-01 --equity 10000 --max-positions 5 --position-size 0.20 --no-momentum-exit
 python src/run_longterm.py --markets IN --no-near
 python src/run_backtest_longterm.py --market IN --slots 10 --rebalance 63
 python src/run_sip.py --dry-run
@@ -95,6 +96,11 @@ All three modes route through the same `data.py` (yfinance + parquet cache in `d
 - `update_trailing_stop()`'s `trail_mult` parameter was silently ignored in the backtest until 2026-06-07 (hardcoded to 5.5× regardless of config) — if you see stale comments/results referencing this, that's why.
 - `RISK["MAX_POSITION_SIZE_PCT"]` in `backtest.py` is the only effective position-size cap; `risk_pct` in `MARKET_PARAMS` does not affect backtest sizing despite looking like it should.
 - IN's dynamic universe used to be capped at the Nifty 250 constituent list regardless of the configured Top-N, so raising "Top-N IN" above ~250 had no effect. `src/universe.py`'s `build_in_universe()` now sources Nifty 500 first (falls back to Nifty 250, then Nifty 100, only if that fetch fails) — if you touch universe sizing, verify against the *actual* index list size, not just that a parameter threads through code.
+
+### Currency and universe ranking
+
+- `src/fx.py`: Yahoo quotes each listing in its local currency (London `.L` in **pence**). `run_backtest()` converts OHLC to EUR with daily FX whenever the universe mixes quote currencies (US+EU, or EU alone with GBp/CHF/DKK listings); single-currency runs (IN-only, US-only) are left untouched. If you pass `data_map_override` with mixed currencies, convert it yourself (`fx.convert_data_map`) and pass `base_currency_override`.
+- `universe.get_dynamic_watchlist(..., as_of=)`: when an index exceeds the top-N cap, the most liquid N (median traded value in EUR before `as_of`) are kept. Constituent CSVs are alphabetical, so a plain slice used to drop NVDA/MSFT/META/JPM. Backtests pass their start date as `as_of` to avoid lookahead.
 
 ### `RUN17_STRATEGY.md`
 

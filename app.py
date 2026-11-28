@@ -1076,7 +1076,9 @@ class App(tk.Tk):
         max_pos  = int(s.get("max_positions", 8))
         max_sec  = int(s.get("max_per_sector", 8))
         max_hv   = int(s.get("max_high_vol", 4))
-        sec_frac = round(max_sec / max_pos, 4) if max_pos > 0 else 0.55
+        # Clamp to 1.0: the engine reads values > 1.0 as an absolute slot
+        # count, so e.g. 8/5 = 1.6 would silently become "1 per sector".
+        sec_frac = min(1.0, round(max_sec / max_pos, 4)) if max_pos > 0 else 0.55
 
         cfg.RISK["MAX_OPEN_POSITIONS"]      = max_pos
         cfg.RISK["MAX_PER_SECTOR"]          = {"US": sec_frac, "EU": sec_frac, "IN": sec_frac}
