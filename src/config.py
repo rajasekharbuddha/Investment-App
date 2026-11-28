@@ -171,6 +171,10 @@ RISK: dict = {
     "MAX_PER_MARKET":     {"US": 1.0, "EU": 1.0, "IN": 1.0},
     "MAX_PER_SECTOR":     {"US": 0.50, "EU": 0.50, "IN": 1.0}, # IN: no cap (Unknown stocks)
     "MAX_HIGH_VOL_PER_MARKET": {"US": 4, "EU": 4, "IN": 4},
+    # Backtest: skip an entry when available cash buys less than this fraction
+    # of its target size (avoids 1-share "crumb" fills when slots x size > 100%).
+    # IN kept at 0.0 so the locked RUN17 results are unchanged.
+    "MIN_FILL_PCT":       {"US": 0.5, "EU": 0.5, "IN": 0.0},
     "DRAWDOWN_BANDS": [],  # no circuit breaker — full-size entries throughout recovery
     "CIRCUIT_BREAKER_HYSTERESIS": 0.02,
 }

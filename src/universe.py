@@ -296,15 +296,53 @@ def flat_to_nested(flat: Dict[str, dict]) -> Dict[str, list]:
     return out
 
 
+def _rank_by_liquidity(tickers: List[str], as_of: Optional[str] = None,
+                       lookback: int = 60) -> List[str]:
+    """Order tickers by median daily traded value (Close x Volume, in EUR)
+    over the `lookback` bars ending at `as_of` (default: latest bar).
+
+    Index-constituent CSVs are alphabetical (S&P 500 by company name), so
+    slicing them to top-N used to keep 3M..First Solar and drop NVIDIA,
+    Microsoft, Meta, JPMorgan. Ranking by liquidity as of the backtest start
+    keeps the cap meaningful without peeking at future prices. Tickers with
+    no data sort last; on any fetch failure the original order is kept."""
+    import pandas as pd
+    try:
+        from data import fetch_all
+        from fx import convert_data_map
+        years = 4
+        if as_of:
+            years = max(int((pd.Timestamp.today() - pd.Timestamp(as_of)).days / 365) + 2, 4)
+        raw = fetch_all({"_": tickers}, years=years)
+        raw = convert_data_map(raw, "EUR", years=years)
+    except Exception as exc:
+        print(f"  [universe] liquidity ranking unavailable ({exc}) -- keeping index order")
+        return tickers
+    cutoff = pd.Timestamp(as_of) if as_of else None
+    score: Dict[str, float] = {}
+    for t, df in raw.items():
+        d = df if cutoff is None else df[df.index < cutoff]
+        d = d.tail(lookback)
+        if len(d) >= 20:
+            v = float((d["Close"] * d["Volume"]).median())
+            if v == v:
+                score[t] = v
+    return sorted(tickers, key=lambda t: -score.get(t, -1.0))
+
+
 def get_dynamic_watchlist(
     markets: Optional[List[str]] = None,
     top_n_map: Optional[Dict[str, int]] = None,
     max_age_days: int = 7,
+    as_of: Optional[str] = None,
 ) -> Dict[str, List[str]]:
     """
     Build {market: [tickers]} from live index-constituent downloads.
 
     top_n_map caps each market before data fetching (e.g. {"US": 200, "EU": 200, "IN": 250}).
+    When a market has more constituents than its cap, the most liquid N
+    (median traded value before `as_of`; latest data when None) are kept —
+    pass a backtest's start date as `as_of` to avoid lookahead.
     When a download fails the local hard-coded WATCHLIST is used as fallback.
     """
     from config import WATCHLIST as FALLBACK_WL
@@ -321,6 +359,8 @@ def get_dynamic_watchlist(
             tickers = FALLBACK_WL.get(mkt, [])
             print(f"  [universe] WARNING: no data for {mkt} -- using fallback ({len(tickers)} tickers)")
         cap = (top_n_map or {}).get(mkt)
+        if cap and len(tickers) > cap:
+            tickers = _rank_by_liquidity(tickers, as_of=as_of)
         result[mkt] = tickers[:cap] if cap else tickers
 
     total = sum(len(v) for v in result.values())
