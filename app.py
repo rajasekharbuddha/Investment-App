@@ -162,6 +162,7 @@ class App(tk.Tk):
             ("universe",    "  Universe  ",        self._tab_universe),
             ("posttrade",   "  Post-Trade  ",      self._tab_posttrade),
             ("backtest",    "  Backtest  ",        self._tab_backtest),
+            ("swing",       "  Swing Tracker  ",   self._tab_swing),
             ("longterm",    "  Long-Term  ",       self._tab_longterm),
             ("walkforward", "  Walk-Forward  ",    self._tab_walkforward),
             ("stresstest",  "  Stress Tests  ",    self._tab_stresstest),
@@ -1590,6 +1591,197 @@ class App(tk.Tk):
                 state="normal", text="▶  Build Bench List"))
             self.after(0, lambda: self._status.set(
                 f"Bench list complete — {datetime.now().strftime('%H:%M:%S')}"))
+
+    # ═══════════════════════════════ SWING TRACKER ═══════════════════════════
+
+    def _tab_swing(self, parent):
+        """Paper-trade the short-term strategy forward each evening
+        (src/run_swing_tracker.py — same mechanics as the backtest)."""
+        from run_swing_tracker import DEFAULT_SETTINGS
+
+        bar = tk.Frame(parent, bg=self.BG, padx=14, pady=10)
+        bar.pack(fill="x")
+        tk.Label(bar, text="New tracker →", bg=self.BG, fg=self.MUTED,
+                 font=(_MONO, 9, "bold")).pack(side="left", padx=(0, 10))
+        self._sw_equity  = self._entry(bar, "Equity €:", f"{DEFAULT_SETTINGS['equity']:.0f}", 8)
+        self._sw_markets = self._combo(bar, "Markets:", ["US,EU", "US", "EU", "IN", "US,EU,IN"],
+                                       ",".join(DEFAULT_SETTINGS["markets"]), 9)
+        self._sw_slots   = self._entry(bar, "Slots:", str(DEFAULT_SETTINGS["max_positions"]), 4)
+        self._sw_size    = self._entry(bar, "Size (0–1):", f"{DEFAULT_SETTINGS['position_size']:.2f}", 5)
+        self._sw_mom = tk.BooleanVar(value=DEFAULT_SETTINGS["momentum_exit"])
+        tk.Checkbutton(bar, text="Momentum exit", variable=self._sw_mom,
+                       bg=self.BG, fg=self.MUTED, selectcolor=self.SURFACE,
+                       activebackground=self.BG, activeforeground=self.ACCENT,
+                       font=(_MONO, 9)).pack(side="left", padx=(0, 8))
+        self._sw_init_btn = self._button(bar, "Start new tracker", self._run_swing_init)
+        self._sw_init_btn.pack(side="left")
+
+        bar2 = tk.Frame(parent, bg=self.BG, padx=14, pady=4)
+        bar2.pack(fill="x")
+        self._sw_scan_btn = self._button(bar2, "▶  Scan (after the close)", self._run_swing_scan)
+        self._sw_scan_btn.pack(side="left")
+        self._sw_status_btn = self._button(bar2, "Status", self._run_swing_status, w=8)
+        self._sw_status_btn.pack(side="left", padx=(8, 24))
+
+        tk.Label(bar2, text="Order:", bg=self.BG, fg=self.MUTED,
+                 font=(_MONO, 10)).pack(side="left")
+        self._sw_order = tk.StringVar(value="")
+        self._sw_order_box = ttk.Combobox(bar2, textvariable=self._sw_order, values=[],
+                                          width=12, state="readonly", font=(_MONO, 10))
+        self._sw_order_box.pack(side="left", padx=(4, 16))
+        self._sw_price  = self._entry(bar2, "Fill price:", "", 9)
+        self._sw_shares = self._entry(bar2, "Shares:", "", 6)
+        self._button(bar2, "Record fill", self._swing_fill).pack(side="left")
+        self._button(bar2, "Skip order", self._swing_skip).pack(side="left", padx=(8, 0))
+        self._button(bar2, "Clear", lambda: self._clear(self._sw_out), w=6
+                     ).pack(side="right")
+
+        tk.Label(parent,
+                 text="Run Scan each evening after the US close: it fills the last orders at the "
+                      "next open (or your recorded fill) and prints tomorrow's orders. "
+                      "Fill price is in the stock's own currency.",
+                 bg=self.BG, fg=self.MUTED, font=(_MONO, 9), anchor="w", padx=14
+                 ).pack(fill="x")
+        self._sw_out = self._terminal(parent)
+        self._swing_refresh_orders()
+
+    def _swing_refresh_orders(self):
+        from run_swing_tracker import pending_orders
+        try:
+            orders = pending_orders()
+        except Exception:
+            orders = []
+        labels = [o["ticker"] for o in orders]
+        self._sw_order_box.configure(values=labels)
+        if self._sw_order.get() not in labels:
+            self._sw_order.set(labels[0] if labels else "")
+
+    def _swing_start_job(self, btn, busy_text: str, status: str):
+        self._clear(self._sw_out)
+        self._target = self._sw_out
+        self._busy = True
+        btn.configure(state="disabled", text=busy_text)
+        self._status.set(status)
+
+    def _run_swing_init(self):
+        if self._check_busy():
+            return
+        from run_swing_tracker import tracker_exists
+        try:
+            equity = float(self._sw_equity.get().replace(",", ""))
+            slots  = int(self._sw_slots.get())
+            size   = float(self._sw_size.get())
+        except ValueError:
+            messagebox.showerror("Invalid input", "Equity, slots and size must be numbers.")
+            return
+        if equity <= 0 or slots <= 0 or not (0 < size <= 1):
+            messagebox.showerror("Invalid input",
+                                 "Equity and slots must be positive, and size between 0 and 1.")
+            return
+        overwrite = False
+        if tracker_exists():
+            if not messagebox.askyesno("Replace tracker?",
+                                       "A tracker already exists. Start over and lose its history?"):
+                return
+            overwrite = True
+        markets = self._sw_markets.get().split(",")
+        mom = bool(self._sw_mom.get())
+        self._swing_start_job(self._sw_init_btn, "Starting…", "Starting swing tracker…")
+        threading.Thread(target=self._worker_swing,
+                         args=("init", dict(equity=equity, markets=markets, max_positions=slots,
+                                            position_size=size, momentum_exit=mom,
+                                            overwrite=overwrite)),
+                         daemon=True).start()
+
+    def _run_swing_scan(self):
+        if self._check_busy():
+            return
+        self._swing_start_job(self._sw_scan_btn, "Scanning…", "Running swing tracker scan…")
+        threading.Thread(target=self._worker_swing, args=("scan", {}), daemon=True).start()
+
+    def _run_swing_status(self):
+        if self._check_busy():
+            return
+        self._swing_start_job(self._sw_status_btn, "…", "Loading swing tracker…")
+        threading.Thread(target=self._worker_swing, args=("status", {}), daemon=True).start()
+
+    def _worker_swing(self, action: str, kw: dict):
+        # No _apply_settings_to_config() here: a tracker trades with the config it
+        # stored when it was started, independent of the Settings tab.
+        import contextlib
+        w = _QWriter(self._q)
+        try:
+            import run_swing_tracker as T
+            with contextlib.redirect_stdout(w), contextlib.redirect_stderr(w):
+                if action == "init":
+                    w.write("Building universe and finding the latest trading day…\n")
+                    st = T.init_tracker(**kw)
+                    w.write(f"Tracker started: {sum(len(v) for v in st['universe'].values())} stocks, "
+                            f"first scan day {st['start']}.\nPress Scan to get the first orders.\n")
+                elif action == "scan":
+                    w.write("Fetching prices…\n")
+                    res = T.scan_tracker()
+                    d = res["days"]
+                    w.write(f"Processed {len(d)} trading day(s): {d[0]} → {d[-1]}\n\n" if d
+                            else "No new trading day since the last scan.\n\n")
+                    w.write(res["report"])
+                else:
+                    w.write("Fetching prices…\n\n")
+                    w.write(T.tracker_status()["report"])
+        except Exception as exc:
+            import traceback
+            from run_swing_tracker import TrackerError
+            if isinstance(exc, TrackerError):
+                w.write(f"\n\033[93m{exc}\033[0m\n")
+            else:
+                w.write(f"\n\033[91mError: {exc}\033[0m\n{traceback.format_exc()}")
+        finally:
+            self._busy = False
+            labels = {"init": (self._sw_init_btn, "Start new tracker"),
+                      "scan": (self._sw_scan_btn, "▶  Scan (after the close)"),
+                      "status": (self._sw_status_btn, "Status")}
+            btn, text = labels[action]
+            self.after(0, lambda: btn.configure(state="normal", text=text))
+            self.after(0, self._swing_refresh_orders)
+            self.after(0, lambda: self._status.set(
+                f"Swing tracker {action} done — {datetime.now().strftime('%H:%M:%S')}"))
+
+    def _swing_fill(self):
+        from run_swing_tracker import TrackerError, record_fill
+        ticker = self._sw_order.get().strip()
+        if not ticker:
+            messagebox.showinfo("No order", "There are no open orders. Run a scan first.")
+            return
+        try:
+            price = float(self._sw_price.get().replace(",", ""))
+            raw_sh = self._sw_shares.get().strip()
+            shares = int(raw_sh) if raw_sh else None
+        except ValueError:
+            messagebox.showerror("Invalid input", "Fill price must be a number and shares a whole number.")
+            return
+        try:
+            msg = record_fill(ticker, price, shares)
+        except TrackerError as exc:
+            messagebox.showerror("Not recorded", str(exc))
+            return
+        self._sw_price.set("")
+        self._sw_shares.set("")
+        self._write(self._sw_out, msg + "\n")
+        self._status.set(msg)
+
+    def _swing_skip(self):
+        from run_swing_tracker import TrackerError, skip_order
+        ticker = self._sw_order.get().strip()
+        if not ticker:
+            messagebox.showinfo("No order", "There are no open orders. Run a scan first.")
+            return
+        try:
+            msg = skip_order(ticker)
+        except TrackerError as exc:
+            messagebox.showerror("Not changed", str(exc))
+            return
+        self._write(self._sw_out, msg + "\n")
+        self._status.set(msg)
 
     # ═══════════════════════════════ SIP PLAN ════════════════════════════════
 
