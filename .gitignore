@@ -28,6 +28,7 @@ reports/
 
 # Portfolio positions (user-specific live state)
 portfolio/positions.json
+portfolio/swing_tracker.json
 
 # GUI settings (user-specific)
 app_settings.json

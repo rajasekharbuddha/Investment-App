@@ -33,6 +33,8 @@ mypy app.py src/*.py
 python src/run_daily.py --markets US,EU,IN --dynamic
 python src/run_backtest.py --market IN --start 2016-01-01
 python src/run_backtest.py --market US,EU --start 2026-01-01 --equity 10000 --max-positions 5 --position-size 0.20 --no-momentum-exit
+python src/run_swing_tracker.py init --equity 10000 --markets US,EU --max-positions 3 --position-size 0.33 --no-momentum-exit
+python src/run_swing_tracker.py scan          # each evening: fills yesterday's orders, prints tomorrow's
 python src/run_longterm.py --markets IN --no-near
 python src/run_backtest_longterm.py --market IN --slots 10 --rebalance 63
 python src/run_sip.py --dry-run
@@ -96,6 +98,10 @@ All three modes route through the same `data.py` (yfinance + parquet cache in `d
 - `update_trailing_stop()`'s `trail_mult` parameter was silently ignored in the backtest until 2026-06-07 (hardcoded to 5.5× regardless of config) — if you see stale comments/results referencing this, that's why.
 - `RISK["MAX_POSITION_SIZE_PCT"]` in `backtest.py` is the only effective position-size cap; `risk_pct` in `MARKET_PARAMS` does not affect backtest sizing despite looking like it should.
 - IN's dynamic universe used to be capped at the Nifty 250 constituent list regardless of the configured Top-N, so raising "Top-N IN" above ~250 had no effect. `src/universe.py`'s `build_in_universe()` now sources Nifty 500 first (falls back to Nifty 250, then Nifty 100, only if that fetch fails) — if you touch universe sizing, verify against the *actual* index list size, not just that a parameter threads through code.
+
+### Swing tracker (`src/run_swing_tracker.py`)
+
+Paper-trades the short-term strategy forward one evening at a time, with state in `portfolio/swing_tracker.json` (git-ignored). It deliberately replays `backtest.run_backtest`'s loop body (engine in `context="backtest"`, fills at next open, same sizing/min-fill, persisted tuner), and `tests/test_swing_tracker.py` asserts it produces the identical trades. If you change how `backtest.py` fills or sizes entries/exits, change `_fill_pending()` to match or that test fails. CLI only for now — no GUI tab yet.
 
 ### Currency and universe ranking
 
