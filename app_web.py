@@ -81,12 +81,13 @@ with st.sidebar:
 
 # ── Tabs ───────────────────────────────────────────────────────────────────────
 
-(T_SCAN, T_UNIV, T_PT, T_BT, T_LTB, T_LTS, T_WF, T_ST, T_MC, T_SIP, T_SIM,
+(T_SCAN, T_UNIV, T_PT, T_BT, T_SWING, T_LTB, T_LTS, T_WF, T_ST, T_MC, T_SIP, T_SIM,
  T_PORT, T_REP, T_BENCH, T_SET) = st.tabs([
     "📊 Daily Scan",
     "🌌 Universe",
     "🧾 Post-Trade",
     "📈 ST Backtest",
+    "🧭 Swing Tracker",
     "🏦 LT Backtest",
     "🔭 LT Screener",
     "🔄 Walk-Forward",
@@ -514,6 +515,123 @@ with T_BT:
             with st.expander("📋 Progress log"):
                 st.text(_strip(buf.getvalue()))
             st.exception(exc)
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# TAB — Swing Tracker (src/run_swing_tracker.py — same mechanics as the backtest)
+# ══════════════════════════════════════════════════════════════════════════════
+
+with T_SWING:
+    import run_swing_tracker as _SW
+
+    st.header("Swing Tracker")
+    st.caption("Paper-trade the short-term strategy forward. Run **Scan** each evening after the "
+               "US close: it fills the last orders at the next open (or your recorded fill) and "
+               "lists tomorrow's orders. A tracker keeps the settings it was started with; the "
+               "Settings tab does not change it.")
+
+    _sw_exists = _SW.tracker_exists()
+    with st.expander("Start a new tracker", expanded=not _sw_exists):
+        _d = _SW.DEFAULT_SETTINGS
+        c1, c2, c3, c4, c5 = st.columns(5)
+        with c1:
+            sw_equity = st.number_input("Equity (€)", value=float(_d["equity"]), min_value=100.0,
+                                        step=1000.0, key="sw_equity")
+        with c2:
+            sw_markets = st.selectbox("Markets", ["US,EU", "US", "EU", "IN", "US,EU,IN"],
+                                      index=0, key="sw_markets")
+        with c3:
+            sw_slots = st.number_input("Slots", value=int(_d["max_positions"]), min_value=1,
+                                       max_value=20, step=1, key="sw_slots")
+        with c4:
+            sw_size = st.number_input("Position size (0–1)", value=float(_d["position_size"]),
+                                      min_value=0.01, max_value=1.0, step=0.01, format="%.2f",
+                                      key="sw_size")
+        with c5:
+            sw_mom = st.checkbox("Momentum exit", value=bool(_d["momentum_exit"]), key="sw_mom")
+        sw_overwrite = False
+        if _sw_exists:
+            sw_overwrite = st.checkbox("Replace the existing tracker and lose its history",
+                                       key="sw_overwrite")
+        if st.button("Start new tracker", key="btn_sw_init",
+                     disabled=_sw_exists and not sw_overwrite):
+            try:
+                with st.spinner("Building universe and finding the latest trading day…"):
+                    _st = _SW.init_tracker(equity=float(sw_equity), markets=sw_markets.split(","),
+                                           max_positions=int(sw_slots), position_size=float(sw_size),
+                                           momentum_exit=bool(sw_mom), overwrite=sw_overwrite)
+                st.session_state["sw_report"] = (
+                    f"Tracker started: {sum(len(v) for v in _st['universe'].values())} stocks, "
+                    f"first scan day {_st['start']}.\nPress Scan to get the first orders.\n")
+                st.rerun()
+            except _SW.TrackerError as exc:
+                st.warning(str(exc))
+            except Exception as exc:
+                st.error(f"Could not start the tracker: {exc}")
+                st.exception(exc)
+
+    b1, b2, _sp = st.columns([2, 1, 5])
+    with b1:
+        sw_scan = st.button("▶ Scan (after the close)", type="primary", key="btn_sw_scan",
+                            disabled=not _sw_exists)
+    with b2:
+        sw_status = st.button("Status", key="btn_sw_status", disabled=not _sw_exists)
+    if sw_scan or sw_status:
+        buf = io.StringIO()
+        try:
+            with st.spinner("Fetching prices…"), contextlib.redirect_stdout(buf):
+                if sw_scan:
+                    _res = _SW.scan_tracker()
+                    _d = _res["days"]
+                    _head = (f"Processed {len(_d)} trading day(s): {_d[0]} → {_d[-1]}\n\n" if _d
+                             else "No new trading day since the last scan.\n\n")
+                else:
+                    _res = _SW.tracker_status()
+                    _head = ""
+            st.session_state["sw_report"] = _head + _res["report"]
+        except _SW.TrackerError as exc:
+            st.warning(str(exc))
+        except Exception as exc:
+            st.error(f"Swing tracker failed: {exc}")
+            with st.expander("📋 Progress log"):
+                st.text(_strip(buf.getvalue()))
+            st.exception(exc)
+
+    if st.session_state.get("sw_report"):
+        st.code(st.session_state["sw_report"], language=None)
+
+    _sw_orders = _SW.pending_orders()
+    if _sw_orders:
+        st.subheader("Record what you actually did")
+        _labels = [f"{o['side']} {o['ticker']}" + (" (skipped)" if o["skipped"] else
+                   (f" (fill {o['fill_local']})" if o["fill_local"] else "")) for o in _sw_orders]
+        f1, f2, f3 = st.columns([2, 1, 1])
+        with f1:
+            _pick = st.selectbox("Order", range(len(_sw_orders)),
+                                 format_func=lambda i: _labels[i], key="sw_order")
+        with f2:
+            sw_price = st.number_input("Fill price (stock's own currency)", min_value=0.0,
+                                       value=0.0, step=0.01, format="%.4f", key="sw_price")
+        with f3:
+            sw_shares = st.number_input("Shares (0 = let the tracker size it)", min_value=0,
+                                        value=0, step=1, key="sw_shares")
+        g1, g2, _sp2 = st.columns([1, 1, 4])
+        _tk = _sw_orders[_pick]["ticker"]
+        with g1:
+            if st.button("Record fill", key="btn_sw_fill"):
+                try:
+                    st.success(_SW.record_fill(_tk, float(sw_price),
+                                               int(sw_shares) if sw_shares else None))
+                except _SW.TrackerError as exc:
+                    st.warning(str(exc))
+        with g2:
+            if st.button("Skip order", key="btn_sw_skip"):
+                try:
+                    st.success(_SW.skip_order(_tk))
+                except _SW.TrackerError as exc:
+                    st.warning(str(exc))
+    elif _sw_exists:
+        st.caption("No open orders right now.")
 
 
 # ══════════════════════════════════════════════════════════════════════════════

@@ -12,10 +12,10 @@ Mastermind Pro: a systematic stock research/signal/backtesting platform for US, 
 # Install deps
 python -m pip install -r requirements.txt
 
-# Run the desktop app (Tkinter, 14 tabs)
+# Run the desktop app (Tkinter, 15 tabs)
 python app.py
 
-# Run the browser app (Streamlit, 15 tabs) — opens http://localhost:8501
+# Run the browser app (Streamlit, 16 tabs) — opens http://localhost:8501
 streamlit run app_web.py
 
 # Run all tests
@@ -101,7 +101,7 @@ All three modes route through the same `data.py` (yfinance + parquet cache in `d
 
 ### Swing tracker (`src/run_swing_tracker.py`)
 
-Paper-trades the short-term strategy forward one evening at a time, with state in `portfolio/swing_tracker.json` (git-ignored). It deliberately replays `backtest.run_backtest`'s loop body (engine in `context="backtest"`, fills at next open, same sizing/min-fill, persisted tuner), and `tests/test_swing_tracker.py` asserts it produces the identical trades. If you change how `backtest.py` fills or sizes entries/exits, change `_fill_pending()` to match or that test fails. CLI only for now — no GUI tab yet.
+Paper-trades the short-term strategy forward one evening at a time, with state in `portfolio/swing_tracker.json` (git-ignored). It deliberately replays `backtest.run_backtest`'s loop body (engine in `context="backtest"`, fills at next open, same sizing/min-fill, persisted tuner), and `tests/test_swing_tracker.py` asserts it produces the identical trades. If you change how `backtest.py` fills or sizes entries/exits, change `_fill_pending()` to match or that test fails. A tracker stores a full copy of the strategy config (config.py defaults + its own slots/size/momentum settings) when started, and `use_tracker_config()` applies it for each scan and then restores the caller's config — so the GUI Settings tab can't change how a running tracker trades. Both GUIs have a "Swing Tracker" tab (`_tab_swing`/`_worker_swing` in app.py, `with T_SWING:` in app_web.py) that only call the module's library API (`init_tracker`, `scan_tracker`, `tracker_status`, `record_fill`, `skip_order`, `pending_orders`); keep the logic in `src/run_swing_tracker.py`.
 
 ### Currency and universe ranking
 

@@ -45,9 +45,8 @@ SETTINGS = {"equity": 10_000.0, "markets": ["US"], "max_positions": 3, "position
 
 
 def _new_state(universe, start):
-    return {"settings": dict(SETTINGS), "universe": universe, "start": start, "last_date": None,
-            "cash": SETTINGS["equity"], "positions": [], "closed": [], "pending": None,
-            "tuner": None, "equity_curve": []}
+    import run_swing_tracker as T
+    return T.new_state(SETTINGS, universe, start)
 
 
 def _data():
@@ -61,17 +60,18 @@ def test_tracker_matches_backtest(restore_config):
     import run_swing_tracker as T
     from backtest import run_backtest
 
-    T.apply_settings(SETTINGS)
     raw, dm, wl = _data()
     start, mid = "2021-06-01", pd.Timestamp("2021-09-01")
-    bt = run_backtest(market="US", start=start, end="2021-12-31", initial_equity=10_000,
-                      watchlist_override=wl, data_map_override=dm)
+    state = _new_state(wl, start)
+    with T.use_tracker_config(state):
+        bt = run_backtest(market="US", start=start, end="2021-12-31", initial_equity=10_000,
+                          watchlist_override=wl, data_map_override=dm)
+        T.advance(state, raw, dm, upto=mid)
     assert bt["closed_trades"], "fixture should produce trades"
 
-    state = _new_state(wl, start)
-    T.advance(state, raw, dm, upto=mid)
     state = json.loads(json.dumps(state, default=T._jsonable))   # a new evening
-    T.advance(state, raw, dm, upto=pd.Timestamp("2021-12-31"))
+    with T.use_tracker_config(state):
+        T.advance(state, raw, dm, upto=pd.Timestamp("2021-12-31"))
 
     bt_closed = sorted((t["ticker"], t["entry_date"], t["shares"], round(t["pnl"], 2))
                        for t in bt["closed_trades"])
@@ -91,14 +91,14 @@ def test_tracker_matches_backtest(restore_config):
 def test_manual_fill_and_skip(restore_config):
     import run_swing_tracker as T
 
-    T.apply_settings(SETTINGS)
     raw, dm, wl = _data()
     state = _new_state(wl, "2021-06-01")
     days = sorted(dm["AAA"].index[dm["AAA"].index >= "2021-06-01"])
-    for d in days:                       # advance until the engine proposes a buy
-        T.advance(state, raw, dm, upto=d)
-        if state["pending"] and state["pending"]["buys"]:
-            break
+    with T.use_tracker_config(state):
+        for d in days:                   # advance until the engine proposes a buy
+            T.advance(state, raw, dm, upto=d)
+            if state["pending"] and state["pending"]["buys"]:
+                break
     assert state["pending"]["buys"], "fixture should produce a buy"
     ticker = state["pending"]["buys"][0]["ticker"]
     nxt = days[days.index(pd.Timestamp(state["last_date"])) + 1]
@@ -106,7 +106,8 @@ def test_manual_fill_and_skip(restore_config):
 
     filled = copy.deepcopy(state)
     filled["pending"]["buys"][0].update({"fill_local": 50.0, "fill_shares": 7})
-    T.advance(filled, raw, dm, upto=nxt)
+    with T.use_tracker_config(filled):
+        T.advance(filled, raw, dm, upto=nxt)
     pos = {p["ticker"]: p for p in filled["positions"]}
     assert pos[ticker]["shares"] == 7
     assert pos[ticker]["entry_price"] == pytest.approx(50.0)
@@ -114,6 +115,53 @@ def test_manual_fill_and_skip(restore_config):
 
     skipped = copy.deepcopy(state)
     skipped["pending"]["buys"][0]["skipped"] = True
-    T.advance(skipped, raw, dm, upto=nxt)
+    with T.use_tracker_config(skipped):
+        T.advance(skipped, raw, dm, upto=nxt)
     assert all(not (p["ticker"] == ticker and p["entry_date"] == nxt_s)
                for p in skipped["positions"])
+
+
+def test_gui_settings_cannot_change_a_tracker(restore_config):
+    """The GUIs patch config before each run; a tracker must trade the same regardless,
+    and the caller's config must come back afterwards."""
+    import run_swing_tracker as T
+
+    raw, dm, wl = _data()
+    ref = _new_state(wl, "2021-06-01")
+    with T.use_tracker_config(ref):
+        T.advance(ref, raw, dm, upto=pd.Timestamp("2021-12-31"))
+
+    # Simulate app.py's _apply_settings_to_config() with very different values
+    config.RISK["MAX_OPEN_POSITIONS"] = 8
+    config.RISK["MAX_PER_SECTOR"] = {"US": 1.0, "EU": 1.0, "IN": 1.0}
+    config.RISK["MAX_POSITION_SIZE_PCT"] = 0.24
+    config.MOMENTUM_EXIT["ENABLED"] = True
+    patched = copy.deepcopy({"RISK": config.RISK, "MOMENTUM_EXIT": config.MOMENTUM_EXIT})
+
+    other = _new_state(wl, "2021-06-01")
+    with T.use_tracker_config(other):
+        T.advance(other, raw, dm, upto=pd.Timestamp("2021-12-31"))
+
+    key = lambda st: sorted((c["ticker"], c["entry_date"], c["shares"]) for c in st["closed"])
+    assert key(other) == key(ref)
+    assert config.RISK == patched["RISK"]
+    assert config.MOMENTUM_EXIT == patched["MOMENTUM_EXIT"]
+
+
+def test_record_fill_and_skip_api(tmp_path):
+    import run_swing_tracker as T
+
+    path = tmp_path / "tracker.json"
+    state = T.new_state(SETTINGS, {"US": ["AAA", "BBB"]}, "2021-06-01")
+    state["pending"] = {"from_date": "2021-06-01", "equity": 10_000.0, "leaders": [],
+                        "sells": [], "buys": [{"ticker": "AAA"}, {"ticker": "BBB"}]}
+    T.save_state(state, path)
+    T.record_fill("aaa", 12.5, 3, path=path)
+    T.skip_order("BBB", path=path)
+    orders = {o["ticker"]: o for o in T.pending_orders(path)}
+    assert orders["AAA"]["fill_local"] == 12.5 and orders["AAA"]["fill_shares"] == 3
+    assert orders["BBB"]["skipped"]
+    with pytest.raises(T.TrackerError):
+        T.record_fill("ZZZ", 1.0, path=path)
+    with pytest.raises(T.TrackerError):
+        T.load_state(tmp_path / "missing.json")
