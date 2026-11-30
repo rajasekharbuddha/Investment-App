@@ -58,8 +58,10 @@ def _cache_covers(cached_df: pd.DataFrame, years: int, cache_path: Path) -> bool
 
 
 def _download_one(symbol: str, years: int) -> Optional[pd.DataFrame]:
-    end   = datetime.now()
-    start = end - timedelta(days=365 * years + 90)
+    # yfinance's `end` is exclusive: pass tomorrow so today's bar is included
+    # (otherwise an evening scan silently works from the previous close).
+    end   = datetime.now() + timedelta(days=1)
+    start = end - timedelta(days=365 * years + 91)
     try:
         df = yf.download(
             symbol,
@@ -83,8 +85,10 @@ def _download_batch(symbols: List[str], years: int) -> Dict[str, pd.DataFrame]:
     """Download a list of tickers in one yfinance call."""
     if not symbols:
         return {}
-    end   = datetime.now()
-    start = end - timedelta(days=365 * years + 90)
+    # yfinance's `end` is exclusive: pass tomorrow so today's bar is included
+    # (otherwise an evening scan silently works from the previous close).
+    end   = datetime.now() + timedelta(days=1)
+    start = end - timedelta(days=365 * years + 91)
     try:
         raw = yf.download(
             symbols,
